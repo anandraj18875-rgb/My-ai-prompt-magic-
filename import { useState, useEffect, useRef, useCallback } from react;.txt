@@ -1,0 +1,309 @@
+import { useState, useEffect, useRef, useCallback } from "react";
+
+const GLOBAL_CSS = `
+  @import url('https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=DM+Sans:wght@300;400;500;600;700&display=swap');
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'DM Sans', sans-serif; -webkit-font-smoothing: antialiased; }
+  ::-webkit-scrollbar { width: 5px; }
+  ::-webkit-scrollbar-thumb { background: #e8783a55; border-radius: 10px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes fadeUp { from { opacity:0; transform:translateY(18px); } to { opacity:1; transform:translateY(0); } }
+  @keyframes fadeIn { from { opacity:0; } to { opacity:1; } }
+  @keyframes slideDown { from { opacity:0; transform:translateY(-8px); } to { opacity:1; transform:translateY(0); } }
+  @keyframes bounce { 0%,100% { transform:translateY(0); } 50% { transform:translateY(-4px); } }
+  @keyframes glow { 0%,100% { box-shadow: 0 0 20px #e8783a33; } 50% { box-shadow: 0 0 44px #e8783a66; } }
+  @keyframes ripple { to { transform:scale(4); opacity:0; } }
+  @keyframes cardIn { from { opacity:0; transform:translateY(20px) scale(0.97); } to { opacity:1; transform:translateY(0) scale(1); } }
+  @keyframes toastIn { from { opacity:0; transform:translateX(-50%) translateY(20px) scale(0.92); } to { opacity:1; transform:translateX(-50%) translateY(0) scale(1); } }
+  @keyframes shimmer { 0% { background-position:-500px 0; } 100% { background-position:500px 0; } }
+  .card-hover { transition: transform 0.22s cubic-bezier(.34,1.56,.64,1), box-shadow 0.22s ease; }
+  .card-hover:hover { transform: translateY(-2px); }
+  input, textarea, select { font-family: 'DM Sans', sans-serif; }
+  textarea { resize: none; }
+`;
+
+const storage = {
+  get: (k, fb = null) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : fb; } catch { return fb; } },
+  set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+  del: (k) => { try { localStorage.removeItem(k); } catch {} },
+};
+const hashStr = (s) => btoa(s + "_pg_salt").replace(/[^a-z0-9]/gi, "").slice(0, 24);
+
+const themes = {
+  dark: {
+    bg: "#0a0c12", bgGrad: "radial-gradient(ellipse 80% 50% at 50% 0%, #14101e 0%, #0a0c12 70%)",
+    surface: "#12151e", surfaceAlt: "#191c28", glass: "rgba(16,18,28,0.88)",
+    border: "#222640", accent: "#e8783a", accentDim: "#e8783a1e", accentGlow: "#e8783a44",
+    text: "#eceae6", textSub: "#7a7e96", textMuted: "#3d4260",
+    green: "#3ec98e", greenDim: "#3ec98e20", red: "#e8524a", redDim: "#e8524a20",
+    blue: "#4a90e8", blueDim: "#4a90e820", purple: "#9b6ae8", purpleDim: "#9b6ae820",
+    shadow: "0 20px 60px rgba(0,0,0,0.55)", shadowSm: "0 4px 18px rgba(0,0,0,0.35)",
+  },
+  light: {
+    bg: "#f7f4ef", bgGrad: "radial-gradient(ellipse 80% 50% at 50% 0%, #fff8f0 0%, #f7f4ef 70%)",
+    surface: "#ffffff", surfaceAlt: "#f1ede7", glass: "rgba(255,255,255,0.92)",
+    border: "#e6e0d6", accent: "#d4622a", accentDim: "#d4622a18", accentGlow: "#d4622a33",
+    text: "#1c1a16", textSub: "#7a7268", textMuted: "#b8b0a6",
+    green: "#2a9e6e", greenDim: "#2a9e6e18", red: "#c8423a", redDim: "#c8423a18",
+    blue: "#2a6ac8", blueDim: "#2a6ac818", purple: "#7a4ac8", purpleDim: "#7a4ac818",
+    shadow: "0 20px 60px rgba(0,0,0,0.10)", shadowSm: "0 4px 18px rgba(0,0,0,0.07)",
+  },
+};
+
+function useRipple() {
+  const ref = useRef(null);
+  const trigger = useCallback((e) => {
+    const el = ref.current; if (!el) return;
+    const s = document.createElement("span");
+    const r = el.getBoundingClientRect();
+    const sz = Math.max(r.width, r.height) * 2;
+    s.style.cssText = `position:absolute;border-radius:50%;background:rgba(255,255,255,0.22);width:${sz}px;height:${sz}px;left:${e.clientX - r.left - sz / 2}px;top:${e.clientY - r.top - sz / 2}px;transform:scale(0);animation:ripple 0.55s linear;pointer-events:none;`;
+    el.appendChild(s); setTimeout(() => s.remove(), 600);
+  }, []);
+  return [ref, trigger];
+}
+
+async function callClaude(system, user) {
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "claude-sonnet-4-20250514", max_tokens: 1000, system, messages: [{ role: "user", content: user }] }),
+  });
+  const data = await res.json();
+  if (data.error) throw new Error(data.error.message);
+  return data.content.map((b) => b.text || "").join("");
+}
+
+// ── Btn ──────────────────────────────────────────────────────────────────────
+function Btn({ children, onClick, variant = "primary", disabled, small, full, icon, loading: isLoading, T }) {
+  const [rippleRef, triggerRipple] = useRipple();
+  const [pressed, setPressed] = useState(false);
+  const [hover, setHover] = useState(false);
+
+  const V = {
+    primary: { bg: `linear-gradient(135deg, ${T.accent} 0%, ${T.accent}cc 100%)`, color: "#fff", border: "none", shadow: `0 4px 18px ${T.accentGlow}`, hShadow: `0 8px 28px ${T.accentGlow}` },
+    ghost: { bg: hover ? T.accentDim : "transparent", color: T.accent, border: `1.5px solid ${hover ? T.accent : T.accent + "88"}`, shadow: "none", hShadow: `0 4px 18px ${T.accentGlow}` },
+    soft: { bg: hover ? T.surfaceAlt : T.surfaceAlt, color: T.text, border: `1px solid ${T.border}`, shadow: T.shadowSm, hShadow: T.shadowSm },
+    danger: { bg: `linear-gradient(135deg, ${T.red}, ${T.red}cc)`, color: "#fff", border: "none", shadow: `0 4px 14px ${T.redDim}`, hShadow: `0 8px 22px ${T.redDim}` },
+  };
+  const v = V[variant] || V.primary;
+
+  const handleClick = (e) => {
+    if (disabled || isLoading) return;
+    triggerRipple(e); setPressed(true); setTimeout(() => setPressed(false), 140); onClick?.(e);
+  };
+
+  return (
+    <button ref={rippleRef} onClick={handleClick} disabled={disabled || isLoading}
+      onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
+      style={{
+        position: "relative", overflow: "hidden",
+        display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 7,
+        padding: small ? "7px 15px" : "11px 22px",
+        fontSize: small ? 12.5 : 14, fontWeight: 600, letterSpacing: "0.01em",
+        fontFamily: "'DM Sans', sans-serif",
+        borderRadius: small ? 10 : 13,
+        cursor: disabled || isLoading ? "not-allowed" : "pointer",
+        background: v.bg, color: v.color, border: v.border || "none",
+        boxShadow: hover && !disabled && !isLoading ? v.hShadow : v.shadow,
+        width: full ? "100%" : "auto",
+        opacity: disabled ? 0.42 : 1,
+        transform: pressed ? "scale(0.95)" : hover && !disabled ? "scale(1.02)" : "scale(1)",
+        transition: "transform 0.18s cubic-bezier(.34,1.56,.64,1), box-shadow 0.2s, opacity 0.2s",
+        userSelect: "none", whiteSpace: "nowrap",
+      }}>
+      {isLoading
+        ? <span style={{ display: "flex", gap: 4 }}>{[0,1,2].map(i => <span key={i} style={{ width:5,height:5,borderRadius:"50%",background:"rgba(255,255,255,0.85)",animation:`bounce 0.9s ease ${i*0.15}s infinite` }}/>)}</span>
+        : <>{icon && <span style={{ fontSize: small ? 13 : 15, display:"flex" }}>{icon}</span>}{children}</>
+      }
+    </button>
+  );
+}
+
+// ── IconBtn ───────────────────────────────────────────────────────────────────
+function IconBtn({ icon, onClick, title, active, color, T }) {
+  const [rippleRef, triggerRipple] = useRipple();
+  const [hover, setHover] = useState(false);
+  const c = color || T.textSub;
+  return (
+    <button ref={rippleRef} onClick={(e) => { triggerRipple(e); onClick?.(); }} title={title}
+      onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
+      style={{
+        position:"relative", overflow:"hidden", width:36, height:36, borderRadius:10,
+        border:`1px solid ${hover||active ? c+"60" : T.border}`,
+        background: active ? c+"1e" : hover ? T.surfaceAlt : "transparent",
+        color: active||hover ? c : T.textSub, cursor:"pointer", fontSize:16,
+        display:"flex", alignItems:"center", justifyContent:"center",
+        transition:"all 0.18s cubic-bezier(.34,1.56,.64,1)",
+        transform: hover ? "scale(1.08)" : "scale(1)", flexShrink:0,
+      }}>{icon}</button>
+  );
+}
+
+// ── Toggle ────────────────────────────────────────────────────────────────────
+function Toggle({ on, onChange, T }) {
+  return (
+    <button onClick={() => onChange(!on)} style={{ background:"none", border:"none", cursor:"pointer", padding:0, display:"flex", alignItems:"center" }}>
+      <div style={{ width:38, height:22, borderRadius:11, position:"relative", background: on ? T.accent : T.border, transition:"background 0.28s cubic-bezier(.34,1.56,.64,1)", boxShadow: on ? `0 0 14px ${T.accentGlow}` : "none" }}>
+        <div style={{ position:"absolute", top:3, left: on?19:3, width:16, height:16, borderRadius:"50%", background:"#fff", transition:"left 0.28s cubic-bezier(.34,1.56,.64,1)", boxShadow:"0 2px 6px rgba(0,0,0,0.22)" }}/>
+      </div>
+    </button>
+  );
+}
+
+// ── Input ─────────────────────────────────────────────────────────────────────
+function Input({ label, type="text", value, onChange, placeholder, icon, T }) {
+  const [focused, setFocused] = useState(false);
+  return (
+    <div style={{ marginBottom:16 }}>
+      {label && <label style={{ display:"flex", alignItems:"center", gap:5, fontSize:11, fontWeight:700, color: focused ? T.accent : T.textSub, marginBottom:7, letterSpacing:"0.09em", textTransform:"uppercase", transition:"color 0.2s" }}>{icon && <span>{icon}</span>}{label}</label>}
+      <input type={type} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder}
+        onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+        style={{ width:"100%", padding:"12px 16px", background: focused ? T.surface : T.surfaceAlt, border:`1.5px solid ${focused ? T.accent : T.border}`, borderRadius:12, color:T.text, fontSize:14.5, outline:"none", transition:"all 0.2s", boxShadow: focused ? `0 0 0 3px ${T.accentDim}` : "none" }}/>
+    </div>
+  );
+}
+
+// ── Card ──────────────────────────────────────────────────────────────────────
+function Card({ children, style, animate, hover, T }) {
+  return (
+    <div className={hover ? "card-hover" : ""}
+      style={{ background:T.surface, border:`1px solid ${T.border}`, borderRadius:18, padding:20, boxShadow:T.shadowSm, animation: animate ? "cardIn 0.42s cubic-bezier(.34,1.56,.64,1) both" : "none", ...style }}>
+      {children}
+    </div>
+  );
+}
+
+// ── Badge ─────────────────────────────────────────────────────────────────────
+function Badge({ children, color="accent", T }) {
+  const c = { accent:T.accent, green:T.green, blue:T.blue, purple:T.purple, red:T.red }[color] || T.accent;
+  return <span style={{ display:"inline-flex", alignItems:"center", padding:"3px 10px", borderRadius:20, fontSize:11, fontWeight:700, letterSpacing:"0.07em", background:c+"1e", color:c, textTransform:"uppercase", border:`1px solid ${c}30` }}>{children}</span>;
+}
+
+// ── PillTabs ──────────────────────────────────────────────────────────────────
+function PillTabs({ tabs, active, onChange, T }) {
+  return (
+    <div style={{ display:"flex", gap:4, background:T.surfaceAlt, padding:4, borderRadius:14, border:`1px solid ${T.border}` }}>
+      {tabs.map(t => {
+        const on = active === t.id;
+        return (
+          <button key={t.id} onClick={() => onChange(t.id)}
+            style={{ flex:1, padding:"9px 14px", borderRadius:11, border:"none", cursor:"pointer", fontFamily:"'DM Sans',sans-serif", fontSize:13, fontWeight:600, background: on ? T.surface : "transparent", color: on ? T.accent : T.textSub, boxShadow: on ? `0 2px 12px ${T.accentDim}, ${T.shadowSm}` : "none", display:"flex", alignItems:"center", justifyContent:"center", gap:6, transition:"all 0.25s cubic-bezier(.34,1.56,.64,1)", transform: on ? "scale(1.02)" : "scale(1)" }}>
+            <span style={{ fontSize:15 }}>{t.icon}</span><span>{t.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+// ── Select ────────────────────────────────────────────────────────────────────
+function Select({ label, value, onChange, options, T }) {
+  const [focused, setFocused] = useState(false);
+  return (
+    <div style={{ flex:1, minWidth:90 }}>
+      {label && <div style={{ fontSize:10, fontWeight:700, color:T.textMuted, marginBottom:5, letterSpacing:"0.09em", textTransform:"uppercase" }}>{label}</div>}
+      <div style={{ position:"relative" }}>
+        <select value={value} onChange={e => onChange(e.target.value)} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+          style={{ width:"100%", padding:"9px 28px 9px 12px", background:T.surfaceAlt, border:`1.5px solid ${focused ? T.accent : T.border}`, borderRadius:11, color:T.text, fontSize:13, fontFamily:"'DM Sans',sans-serif", outline:"none", cursor:"pointer", appearance:"none", WebkitAppearance:"none", transition:"all 0.2s", boxShadow: focused ? `0 0 0 3px ${T.accentDim}` : "none" }}>
+          {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+        </select>
+        <span style={{ position:"absolute", right:10, top:"50%", transform:"translateY(-50%)", color:T.textMuted, pointerEvents:"none", fontSize:10 }}>▼</span>
+      </div>
+    </div>
+  );
+}
+
+// ── CopyBtn ───────────────────────────────────────────────────────────────────
+function CopyBtn({ text, small, T }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => { navigator.clipboard?.writeText(text).catch(() => {}); setCopied(true); setTimeout(() => setCopied(false), 1800); };
+  return (
+    <button onClick={copy} style={{ display:"inline-flex", alignItems:"center", gap:5, padding: small ? "4px 9px" : "6px 12px", background: copied ? T.green+"1e" : T.surfaceAlt, border:`1px solid ${copied ? T.green+"60" : T.border}`, borderRadius:8, color: copied ? T.green : T.textSub, fontSize: small ? 11 : 12, fontFamily:"'DM Sans',sans-serif", cursor:"pointer", fontWeight:600, transition:"all 0.22s cubic-bezier(.34,1.56,.64,1)", transform: copied ? "scale(1.06)" : "scale(1)" }}>
+      {copied ? "✓" : "⎘"} {copied ? "Copied!" : "Copy"}
+    </button>
+  );
+}
+
+// ── Toast ─────────────────────────────────────────────────────────────────────
+function Toast({ msg, type, T }) {
+  if (!msg) return null;
+  const c = { success:T.green, error:T.red, info:T.accent }[type] || T.accent;
+  const ic = { success:"✓", error:"✕", info:"[x] " }[type] || "[x] ";
+  return (
+    <div style={{ position:"fixed", bottom:28, left:"50%", transform:"translateX(-50%)", background:T.surface, border:`1.5px solid ${c}44`, borderRadius:14, padding:"11px 20px", color:T.text, fontSize:14, fontWeight:500, boxShadow:`0 12px 40px ${c}33, ${T.shadow}`, zIndex:9999, display:"flex", alignItems:"center", gap:10, animation:"toastIn 0.35s cubic-bezier(.34,1.56,.64,1) both", whiteSpace:"nowrap", fontFamily:"'DM Sans',sans-serif" }}>
+      <span style={{ width:24, height:24, borderRadius:"50%", background:c, color:"#fff", display:"flex", alignItems:"center", justifyContent:"center", fontSize:12, fontWeight:700, flexShrink:0 }}>{ic}</span>
+      {msg}
+    </div>
+  );
+}
+
+// ── Skeleton ──────────────────────────────────────────────────────────────────
+function Skeleton({ lines=3, T }) {
+  return (
+    <div style={{ padding:"4px 0" }}>
+      {Array.from({length:lines}).map((_,i) => (
+        <div key={i} style={{ height:13, marginBottom:10, width: i===lines-1?"60%":"100%", borderRadius:6, background:`linear-gradient(90deg,${T.surfaceAlt} 25%,${T.border} 50%,${T.surfaceAlt} 75%)`, backgroundSize:"500px 100%", animation:"shimmer 1.5s infinite" }}/>
+      ))}
+    </div>
+  );
+}
+
+// ── Auth ──────────────────────────────────────────────────────────────────────
+function AuthScreen({ onLogin, T }) {
+  const [mode, setMode] = useState("login");
+  const [form, setForm] = useState({ name:"", email:"", password:"", confirm:"" });
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const set = k => v => setForm(f => ({...f, [k]:v}));
+
+  const handle = () => {
+    setError("");
+    if (!form.email || !form.password || (mode==="signup" && !form.name)) return setError("Please fill all fields.");
+    setLoading(true);
+    setTimeout(() => {
+      setLoading(false);
+      if (mode === "login") {
+        const users = storage.get("pg_users", []);
+        const u = users.find(u => u.email===form.email && u.password===hashStr(form.password));
+        if (!u) return setError("Invalid email or password.");
+        const sess = { id:u.id, name:u.name, email:u.email };
+        storage.set("pg_session", sess); onLogin(sess);
+      } else {
+        if (form.password !== form.confirm) return setError("Passwords don't match.");
+        if (form.password.length < 6) return setError("Password must be 6+ characters.");
+        const users = storage.get("pg_users", []);
+        if (users.find(u => u.email===form.email)) return setError("Email already in use.");
+        const u = { id:Date.now().toString(), name:form.name, email:form.email, password:hashStr(form.password) };
+        storage.set("pg_users", [...users, u]);
+        const sess = { id:u.id, name:u.name, email:u.email };
+        storage.set("pg_session", sess); onLogin(sess);
+      }
+    }, 500);
+  };
+
+  return (
+    <div style={{ minHeight:"100vh", background:T.bg, backgroundImage:T.bgGrad, display:"flex", alignItems:"center", justifyContent:"center", padding:20, position:"relative", overflow:"hidden" }}>
+      <div style={{ position:"absolute", top:"8%", left:"15%", width:320, height:320, borderRadius:"50%", background:T.accent+"0a", filter:"blur(90px)", pointerEvents:"none" }}/>
+      <div style={{ position:"absolute", bottom:"12%", right:"10%", width:260, height:260, borderRadius:"50%", background:T.purple+"0a", filter:"blur(70px)", pointerEvents:"none" }}/>
+
+      <div style={{ width:"100%", maxWidth:420, animation:"cardIn 0.5s cubic-bezier(.34,1.56,.64,1) both" }}>
+        <div style={{ textAlign:"center", marginBottom:36 }}>
+          <div style={{ width:72, height:72, borderRadius:22, margin:"0 auto 18px", background:`linear-gradient(135deg, ${T.accent} 0%, #b05018 100%)`, display:"flex", alignItems:"center", justifyContent:"center", fontSize:30, color:"#fff", boxShadow:`0 16px 48px ${T.accentGlow}`, animation:"glow 3s ease infinite" }}>✦</div>
+          <h1 style={{ fontFamily:"'DM Serif Display',serif", fontSize:28, fontWeight:400, color:T.text, letterSpacing:"-0.02em" }}>AI Prompt <em style={{ color:T.accent }}>Generator</em></h1>
+          <p style={{ color:T.textSub, fontSize:14, marginTop:8 }}>Craft powerful prompts with intelligence</p>
+        </div>
+
+        <Card T={T} style={{ backdropFilter:"blur(20px)", background:T.glass }}>
+          <div style={{ display:"flex", gap:3, background:T.surfaceAlt, borderRadius:13, padding:4, marginBottom:24, border:`1px solid ${T.border}` }}>
+            {["login","signup"].map(m => (
+              <button key={m} onClick={() => { setMode(m); setError(""); }}
+                style={{ flex:1, padding:"9px 0", borderRadius:10, border:"none", cursor:"pointer", fontFamily:"'DM Sans',sans-serif", background: mode===m ? T.surface : "transparent", color: mode===m ? T.accent : T.textSub, fontWeight:700, fontSize:14, boxShadow: mode===m ? `0 2px 12px ${T.accentDim}` : "none", transition:"all 0.25s cubic-bezier(.34,1.56,.64,1)" }}>
+                {m==="login" ? "Sign In" : "Create Account"}
+              </button>
+            ))}
+          </div>
+
+          {error && <div style={{ background:T.redDim, border:`1px solid ${T.red}44`, borderRadius:11, padding:"11px 14px", color:T.red, fontSize:13, marginBottom:18, display:"flex", alignItems:"center", gap:8, animation:"slideDown 0.2s ease" }}>⚠ {error}</div>}
+
+          {mode==="signup" && <Input label="Full Name" icon="" value={form.name} onChange={set("name")} placeholder="Jane Doe" T={T}/>}
+          <Input label="Email" icon="✉" type="email" value={form.email} onChange=
